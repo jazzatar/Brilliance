@@ -1,39 +1,38 @@
 # Brilliance profile: Qwen4-35B-A3B IQ4R-V4 with the DFlash2 drafter on ONE 16 GB card: Brad's Radeon
 # RX 7800 XT (gfx1101, built from source in build-win\hip). The same container as qwen4-35b-1card-df2
 # (davetha's IQ4R-V4 with RadixArk's DFlash2 drafter merged in), sized for a card with 16 GB of VRAM
-# that also drives the monitors: the engine holds the card to 15 GiB in all and puts the routed experts
-# that do not fit in a pinned host pool, read by the card over PCIe in place. Adaptive VRAM then loans
-# spare card space back to hot experts while Windows has room.
+# that also drives the monitors: the engine holds the card to 12 GiB in all and puts the routed
+# experts that do not fit in a pinned host pool, read by the card over PCIe in place. Two variants of
+# the model (vanilla and Swift abliterated) are configured as one exclusive group: only one is loaded
+# at a time, the abliterated one preloading at startup.
 #
 # What the settings do:
-#   gpu-memory-mib: 15360         the card in use is held to 15 GiB, counting what the driver, the
+#   gpu-memory-mib: 12288         the card in use is held to 12 GiB, counting what the driver, the
 #                                 desktop and other programs hold on it when the server starts: their
-#                                 share comes out of the engine's pools, and the card keeps about 1 GiB
-#                                 for the desktop to grow. If this card also drives your monitors,
-#                                 close GPU-heavy apps; lower gpu-memory-mib if loading fails.
-#   adaptive-vram-mib: 4096       movable experts may use up to 4 GiB of spare card space after load
-#                                 while Windows has room (checked every ~250 ms; experts are recalled
-#                                 to their host copies when memory gets tight, restored 128 MiB per
-#                                 check otherwise). This fills the ~3 GiB a display card would
-#                                 otherwise leave idle. Lower to 2048 if the engine thrashes recalls
-#                                 under heavy GPU load.
+#                                 share comes out of the engine's pools, leaving ~1.7 GiB on the 16 GB
+#                                 card for dwm and the desktop to grow. If this card also drives your
+#                                 monitors, close GPU-heavy apps; lower gpu-memory-mib if loading fails.
 #   placement: expert_tiered      the trunk, the drafter, the KV cache and as many routed experts as fit
-#   host-pool-mib: 10240          stay on the card; the rest of the routed experts sit in a 10 GiB
+#   host-pool-mib: 12288          stay on the card; the rest of the routed experts sit in a 12 GiB
 #                                 pinned host pool. Decode reads those over the link, so it is slower
 #                                 than on a 32 GB card; prefill streams them. Experts that fit in neither
 #                                 are kept in ordinary RAM if at least 6 GiB will stay free. Otherwise
 #                                 they are read from the model file on demand. Experts evicted from
 #                                 the pinned pool can still cause disk reads.
-#   max-model-len 65536 x 2       two requests of up to 64K tokens each share an int8 KV cache (ten of
-#   kv-cache-dtype: i8            the 40 layers keep one, about 10 KiB a token; the rest are
-#                                 linear-attention layers with a fixed state per request).
+#   max-model-len 65536           one request of up to 64K tokens with an int8 KV cache (ten of the
+#   kv-cache-dtype: i8            40 layers keep one, about 10 KiB a token; the rest are
+#                                 linear-attention layers with a fixed state per request). max-num-seqs
+#                                 stays 2, but a second context only fits when the desktop holds little
+#                                 VRAM: with ~1.7 GiB taken by dwm and other apps the engine serves one
+#                                 request at a time at this length. Halving from 131072 is what got
+#                                 the VRAM-fit notice to clear on this box.
 #   num-speculative-tokens: auto  DFlash2 at depth 7 with an adaptive window and prompt copies, as in
 #   draft-window: adaptive        qwen4-35b-1card-df2.
 #   draft-hybrid: on
-#   prefix-cache-mib: 4096        4 GiB of host-memory prefix cache: a finished conversation's KV stays
-#                                 cached, so a conversation resent after that skips prefill (measured
-#                                 prefix hit rate ~0.93 on this box). 0 disables it (2 GiB in the 32 GB
-#                                 profile).
+#   prefix-cache-mib: 0           no host-memory prefix cache: a finished conversation's KV stays in
+#                                 VRAM until the cache needs the room, so a conversation resent after
+#                                 that is prefilled again. 0 disables it (2 GiB in the 32 GB profile,
+#                                 4 GiB was tried here and gave the room to experts instead).
 #   checkpoint-slots: 4           4 linear-state snapshots in all, each with DFlash2's window
 #   checkpoint-draft-window: true (32 in the 32 GB profile), so a conversation resumes from a recent
 #                                 snapshot, not from every earlier 2048-token point.
@@ -41,6 +40,10 @@
 #                                 which gives its VRAM to experts.
 #   ngram-placement: disk         the 19.07 GiB n-gram (PLE) table is read from the container's file
 #                                 mapping, a few rows a token.
+#   embedding-placement: ram      the token embedding is pinned in host memory beside the vision tower.
+#   pin: false / park: unload     the scheduler may evict the loaded model when the other one is called;
+#   ttl: 30m                      an idle model unloads completely (VRAM + pinned RAM freed), not
+#                                 parked in RAM, after 30 minutes without a request.
 #
 # Memory: measured 2026-12-13 on a Radeon AI PRO R9700 held to 14 GiB by this file: it loaded, answered
 # text and a picture, accepted drafts and stopped cleanly with the card's use peaking at 13.23 GiB.
@@ -52,46 +55,61 @@
 # stays 1 GiB under the low end. The PC needs 32 GB of RAM or more. The 10.9 GiB pin estimate
 # excludes startup scratch, the system RAM floor and any extra expert spill on a busy GPU.
 # Check available RAM and the resolved plan before loading. With 48 GB or more, a larger
-# host-pool-mib (up to 10240) and a
-# prefix-cache-mib keep more experts off the drive on a display card and cache returning conversations.
+# host-pool-mib and a prefix-cache-mib keep more experts off the drive on a display card and cache
+# returning conversations.
 #
 #   .\serve.ps1 qwen4-35b-1card-16g-brad -Advise      the plan only: what goes where; loads nothing
 #   .\serve.ps1 qwen4-35b-1card-16g-brad
 #
-# The model file: davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2 on Hugging Face (revision 7cec5d62),
+# The model files: davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2 on Hugging Face (revision 7cec5d62),
 # qwen4-35b-a3b-iq4r-v4-df2.rad, 39.85 GiB (42,790,420,480 bytes), SHA-256
-# 4c352ed3c09b60c9f5846059f29b21cf05da381ecc34822845ef3a1cf98924d1. Apache 2.0 (Qwen4-35B-A3B); the
+# 4c352ed3c09b60c9f5846059f29b21cf05da381ecc34822845ef3a1cf98924d1, plus the abliterated sibling
+# davetha/Swift-Qwen4-35B-A3B-Uncensored-Radiance-IQ4R-V4-DFlash2 (the `qwen4-35b-a3b-abliterated`
+# entry, preloaded at startup). Apache 2.0 (Qwen4-35B-A3B); the
 # DFlash2 drafter's own card (RadixArk/Qwen4-35B-A3B-Dflash2) states no licence. Point `model:` at
 # where it is, or let serve.ps1 -Fetch download it (it shows the file and its size first, checks the
 # SHA-256, and serves the verified copy). A 32 GB card (Radeon AI PRO R9700) uses qwen4-35b-1card-df2.
 # brilliance-fetch: davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2 7cec5d629cdc6d933266bef30302212e95e1ba53 qwen4-35b-a3b-iq4r-v4-df2.rad
+# brilliance-fetch: davetha/Swift-Qwen4-35B-A3B-Uncensored-Radiance-IQ4R-V4-DFlash2 HEAD swift-qwen4-35b-a3b-uncensored-iq4r-v4-df2.rad
 #
 # The card: name ONE with serve.ps1's -Bus (PCI bus) or -Device (HIP index).
 #
-# Loopback only and no key. To serve the local network: .\serve.ps1 qwen4-35b-1card-16g-brad
-# -Listen 0.0.0.0 -ApiKey env:NAME (or -ApiKey off), and allow the port for the private network only.
+# Serves 0.0.0.0:8000 with api-key sk-local, matching docker-compose.yml's OPENAI_API_KEY so Open WebUI
+# needs no change to switch backends. To use an env-sourced key instead: -ApiKey env:NAME.
 server:
   host: 0.0.0.0
   port: 8000
   api-key: sk-local
 memory:
-  gpu-memory-mib: 15360
+  gpu-memory-mib: 12288        # 12.0 GiB — fits comfortably under 15.98 GiB - 2.26 GiB held by Windows
 scheduler:
   load-timeout: 600s
+groups:
+  qwen-pair:
+    exclusive: [qwen4-35b-a3b, qwen4-35b-a3b-abliterated]
+defaults:
+  tp: 1
+  max-num-seqs: 2
+  max-model-len: 65536
+  kv-cache-dtype: i8
+  placement: expert_tiered
+  host-pool-mib: 12288 
+  prefix-cache-mib: 0
+  checkpoint-slots: 4
+  num-speculative-tokens: auto
+  draft-window: adaptive
+  draft-hybrid: on
+  checkpoint-draft-window: true
+  #embedding-placement: ram
+  vision-tower-placement: ram
+  ngram-placement: disk
+  pin: false                   # Allows the scheduler to evict the active model when the other is called
+  park: unload                 # Unloads completely to free VRAM + pinned RAM instead of parking in RAM
+  ttl: 30m                     # Automatically unloads after 30 minutes of inactivity
 models:
   qwen4-35b-a3b:
     model: f:\models\Brilliance-2026.12.27-1448c21-win64\user\models\davetha\Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2\qwen4-35b-a3b-iq4r-v4-df2.rad
-    tp: 1
-    max-num-seqs: 2
-    max-model-len: 65536
-    kv-cache-dtype: i8
-    placement: expert_tiered
-    host-pool-mib: 12288 
-    prefix-cache-mib: 0
-    checkpoint-slots: 4
-    num-speculative-tokens: auto
-    draft-window: adaptive
-    draft-hybrid: on
-    checkpoint-draft-window: true
-    vision-tower-placement: ram
-    ngram-placement: dis
+    preload: false             # Stays cold until a request asks for it; evicts qwen4-35b-a3b on demand
+  qwen4-35b-a3b-abliterated:
+    model: f:\models\Brilliance-2026.12.27-1448c21-win64\user\models\davetha\Swift-Qwen4-35B-A3B-Uncensored-Radiance-IQ4R-V4-DFlash2\swift-qwen4-35b-a3b-uncensored-iq4r-v4-df2.rad
+    preload: true              # Warms up at startup
