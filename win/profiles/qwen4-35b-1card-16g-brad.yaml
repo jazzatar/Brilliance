@@ -1,38 +1,35 @@
-# Brilliance profile: Qwen4-35B-A3B IQ4R-V4 with the DFlash2 drafter on ONE 16 GB card: Brad's Radeon
-# RX 7800 XT (gfx1101, built from source in build-win\hip). The same container as qwen4-35b-1card-df2
-# (davetha's IQ4R-V4 with RadixArk's DFlash2 drafter merged in), sized for a card with 16 GB of VRAM
-# that also drives the monitors: the engine holds the card to 12 GiB in all and puts the routed
-# experts that do not fit in a pinned host pool, read by the card over PCIe in place. Two variants of
-# the model (vanilla and Swift abliterated) are configured as one exclusive group: only one is loaded
-# at a time, the abliterated one preloading at startup.
+# Brilliance profile: Qwen4-35B-A3B IQ4R-V4 with the DFlash2 drafter on Brad's Radeon RX 7800 XT
+# (gfx1101, built from source in build-win\hip). The same container as qwen4-35b-1card-df2 (davetha's
+# IQ4R-V4 with RadixArk's DFlash2 drafter merged in). Sized to run near-full on this box rather than
+# squeeze onto a 16 GB card: the engine holds the card to ~13.25 GiB and puts the routed experts that
+# do not fit in a large pinned host pool, read by the card over PCIe in place. Two variants of the
+# model (vanilla and Swift abliterated) are configured as one exclusive group: only one is loaded at a
+# time, the abliterated one preloading at startup.
 #
 # What the settings do:
-#   gpu-memory-mib: 12288         the card in use is held to 12 GiB, counting what the driver, the
+#   gpu-memory-mib: 13568         the card in use is held to ~13.25 GiB, counting what the driver, the
 #                                 desktop and other programs hold on it when the server starts: their
-#                                 share comes out of the engine's pools, leaving ~1.7 GiB on the 16 GB
-#                                 card for dwm and the desktop to grow. If this card also drives your
-#                                 monitors, close GPU-heavy apps; lower gpu-memory-mib if loading fails.
+#                                 share (~1.83 GiB held by Windows) comes out of the engine's pools,
+#                                 leaving ~0.58 GiB of headroom. If this card also drives your monitors,
+#                                 close GPU-heavy apps; lower gpu-memory-mib if loading fails.
 #   placement: expert_tiered      the trunk, the drafter, the KV cache and as many routed experts as fit
-#   host-pool-mib: 12288          stay on the card; the rest of the routed experts sit in a 12 GiB
+#   host-pool-mib: 22528          stay on the card; the rest of the routed experts sit in a 22 GiB
 #                                 pinned host pool. Decode reads those over the link, so it is slower
 #                                 than on a 32 GB card; prefill streams them. Experts that fit in neither
 #                                 are kept in ordinary RAM if at least 6 GiB will stay free. Otherwise
 #                                 they are read from the model file on demand. Experts evicted from
 #                                 the pinned pool can still cause disk reads.
-#   max-model-len 65536           one request of up to 64K tokens with an int8 KV cache (ten of the
+#   max-model-len 131072          one request of up to 128K tokens with an int8 KV cache (ten of the
 #   kv-cache-dtype: i8            40 layers keep one, about 10 KiB a token; the rest are
 #                                 linear-attention layers with a fixed state per request). max-num-seqs
-#                                 stays 2, but a second context only fits when the desktop holds little
-#                                 VRAM: with ~1.7 GiB taken by dwm and other apps the engine serves one
-#                                 request at a time at this length. Halving from 131072 is what got
-#                                 the VRAM-fit notice to clear on this box.
+#                                 is 1: at this length with the host pool this large the engine serves
+#                                 a single request at a time.
 #   num-speculative-tokens: auto  DFlash2 at depth 7 with an adaptive window and prompt copies, as in
 #   draft-window: adaptive        qwen4-35b-1card-df2.
 #   draft-hybrid: on
-#   prefix-cache-mib: 0           no host-memory prefix cache: a finished conversation's KV stays in
-#                                 VRAM until the cache needs the room, so a conversation resent after
-#                                 that is prefilled again. 0 disables it (2 GiB in the 32 GB profile,
-#                                 4 GiB was tried here and gave the room to experts instead).
+#   prefix-cache-mib: 4096        a 4 GiB host-memory prefix cache: a finished conversation's KV is kept
+#                                 so a conversation resent is not prefilled again. 4 GiB was found to
+#                                 give the room to experts instead of the trunk on this box.
 #   checkpoint-slots: 4           4 linear-state snapshots in all, each with DFlash2's window
 #   checkpoint-draft-window: true (32 in the 32 GB profile), so a conversation resumes from a recent
 #                                 snapshot, not from every earlier 2048-token point.
@@ -45,18 +42,13 @@
 #   ttl: 30m                      an idle model unloads completely (VRAM + pinned RAM freed), not
 #                                 parked in RAM, after 30 minutes without a request.
 #
-# Memory: measured 2026-12-13 on a Radeon AI PRO R9700 held to 14 GiB by this file: it loaded, answered
-# text and a picture, accepted drafts and stopped cleanly with the card's use peaking at 13.23 GiB.
-# 7.46 GiB of routed experts stayed on the card and 7.67 GiB went to the host pool, which leaves room for
-# about 1 GiB more when the desktop holds part of the card.
-# The process pins 10.9 GiB of system RAM (the host pool, the token embedding and vision tower beside it,
-# and the checkpoints). Windows lets one process pin about half of RAM less 2.75 GiB, and a load keeps
-# 1 GiB of that for itself, so a PC with 32 GB (31.1-31.9 GiB usable) leaves 11.8-12.2 GiB; this file
-# stays 1 GiB under the low end. The PC needs 32 GB of RAM or more. The 10.9 GiB pin estimate
-# excludes startup scratch, the system RAM floor and any extra expert spill on a busy GPU.
-# Check available RAM and the resolved plan before loading. With 48 GB or more, a larger
-# host-pool-mib and a prefix-cache-mib keep more experts off the drive on a display card and cache
-# returning conversations.
+# Memory: the 22 GiB host pool plus the token embedding and vision tower pin well over 22 GiB of system
+# RAM in all, so this box needs 48 GB of RAM or more for the pool to sit in pinned memory without
+# spilling. Windows lets one process pin about half of RAM less 2.75 GiB, and a load keeps 1 GiB of that
+# for itself, so check available RAM and the resolved plan before loading. On a 32 GB card the smaller
+# qwen4-35b-1card-df2 profile runs the same container; the measured figures for that layout (Radeon AI
+# PRO R9700 held to 14 GiB, card use peaking at 13.23 GiB, 7.46 GiB of experts on the card and 7.67 GiB
+# in the host pool, ~10.9 GiB of system RAM pinned) are in that profile's notes.
 #
 #   .\serve.ps1 qwen4-35b-1card-16g-brad -Advise      the plan only: what goes where; loads nothing
 #   .\serve.ps1 qwen4-35b-1card-16g-brad
@@ -81,7 +73,7 @@ server:
   port: 8000
   api-key: sk-local
 memory:
-  gpu-memory-mib: 12288        # 12.0 GiB — fits comfortably under 15.98 GiB - 2.26 GiB held by Windows
+  gpu-memory-mib: 13568         # 13.25 GiB — leaves ~0.58 GiB headroom on top of 1.83 GiB held by Windows
 scheduler:
   load-timeout: 600s
 groups:
@@ -89,18 +81,17 @@ groups:
     exclusive: [qwen4-35b-a3b, qwen4-35b-a3b-abliterated]
 defaults:
   tp: 1
-  max-num-seqs: 2
-  max-model-len: 65536
+  max-num-seqs: 1
+  max-model-len: 131072
   kv-cache-dtype: i8
   placement: expert_tiered
-  host-pool-mib: 12288 
-  prefix-cache-mib: 0
+  host-pool-mib: 22528 
+  prefix-cache-mib: 4096
   checkpoint-slots: 4
   num-speculative-tokens: auto
   draft-window: adaptive
   draft-hybrid: on
   checkpoint-draft-window: true
-  #embedding-placement: ram
   vision-tower-placement: ram
   ngram-placement: disk
   pin: false                   # Allows the scheduler to evict the active model when the other is called
